@@ -1,0 +1,18 @@
+[
+  {
+    "id": "2996a436-7725-4c56-b4f7-9b623bf7df45",
+    "createdAt": "2026-05-02T11:23:31.696Z",
+    "userId": "4c5f308d-6d68-4c48-a349-2ac7f4bf9e28",
+    "items": [
+      {
+        "bookId": "9091e6c8-96c3-495b-9ed0-aecd4726e1e1",
+        "title": "Test",
+        "price": 322,
+        "quantity": 1
+      }
+    ],
+    "status": "paid",
+    "paymentMethod": "cash",
+    "total": 322
+  }
+]
