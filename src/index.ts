@@ -1,92 +1,95 @@
-import express, { Application, Request, Response, NextFunction } from 'express';
+import express, { Application } from 'express';
+import cors from 'cors';
+
+import { runMigrations } from './db/migrate';
 
 import { BookService } from './services/BookService';
 import { UserService } from './services/UserService';
-import { OrderService } from './services/OrderService';
+import { SessionService } from './services/SessionService';
+import { AuthService } from './services/AuthService';
 
 import { BookController } from './controllers/BookController';
-import { UserController } from './controllers/UserController';
-import { OrderController } from './controllers/OrderController';
+import { AuthController } from './controllers/AuthController';
 
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
-
-function corsMiddleware(_req: Request, res: Response, next: NextFunction): void {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  if (_req.method === 'OPTIONS') {
-    res.sendStatus(204);
-    return;
-  }
-  next();
-}
+import { authenticate, requireAuth } from './middleware/auth';
 
 async function bootstrap(): Promise<void> {
-  try {
-    const bookService = new BookService();
-    const userService = new UserService();
-    const orderService = new OrderService(bookService, userService);
+  // 1. Open DB and run migrations
+  runMigrations();
 
-    await Promise.all([bookService.init(), userService.init(), orderService.init()]);
+  // 2. Build services
+  const bookService = new BookService();
+  const userService = new UserService();
+  const sessionService = new SessionService();
+  const authService = new AuthService(userService, sessionService);
 
-    const bookCtrl = new BookController(bookService);
-    const userCtrl = new UserController(userService);
-    const orderCtrl = new OrderController(orderService);
+  await bookService.init();
 
-    const app: Application = express();
-    app.use(corsMiddleware);
-    app.use(express.json());
+  // 3. Controllers
+  const bookCtrl = new BookController(bookService);
+  const authCtrl = new AuthController(authService);
 
-    app.get('/', (_req, res) => {
-      res.json({
-        name: 'Book Store Management API',
-        endpoints: [
-          'GET    /books',
-          'GET    /books/:id',
-          'POST   /books',
-          'PUT    /books/:id',
-          'DELETE /books/:id',
-          'GET    /users',
-          'GET    /users/:id',
-          'POST   /users',
-          'PUT    /users/:id',
-          'DELETE /users/:id',
-          'GET    /orders',
-          'GET    /orders/:id',
-          'POST   /orders',
-          'POST   /orders/:id/pay',
-        ],
+  // 4. App
+  const app: Application = express();
+
+  app.use(cors());
+  app.use(express.json());
+  app.use(authenticate(authService));
+
+  app.get('/', (_req, res) => {
+    res.json({
+      name: 'Personal Bookshelf API',
+      endpoints: [
+        'POST   /auth/register  - Create account',
+        'POST   /auth/login     - Sign in',
+        'GET    /auth/me        - Get current user (auth)',
+        'GET    /books          - Get my books (auth)',
+        'GET    /books/search   - Search books in Google Books',
+        'POST   /books          - Save a book (auth)',
+        'PATCH  /books/:id      - Update status (auth)',
+        'DELETE /books/:id      - Remove book (auth)',
+      ],
+    });
+  });
+
+  // Auth
+  app.post('/auth/register', authCtrl.register);
+  app.post('/auth/login', authCtrl.login);
+  app.post('/auth/logout', authCtrl.logout);
+  app.get('/auth/me', requireAuth, authCtrl.me);
+
+  // Books
+  app.get('/books', requireAuth, bookCtrl.list);
+  app.get('/books/search', bookCtrl.searchExternal);
+  app.get('/books/:id', requireAuth, bookCtrl.getOne);
+  app.post('/books', requireAuth, bookCtrl.create);
+  app.patch('/books/:id', requireAuth, bookCtrl.update);
+  app.delete('/books/:id', requireAuth, bookCtrl.remove);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  // Periodic cleanup of expired sessions
+  setInterval(() => sessionService.purgeExpired(), 1000 * 60 * 60).unref();
+
+  const port = Number(process.env.PORT ?? 3000);
+  const server = app.listen(port, () => {
+    console.log(`Personal Bookshelf API running on http://localhost:${port}`);
+  });
+
+  const shutdown = () => {
+    console.log('Shutting down...');
+    server.close(() => {
+      import('./db/Database').then(({ closeDb }) => {
+        closeDb();
+        process.exit(0);
       });
     });
+  };
 
-    app.get('/books', bookCtrl.list);
-    app.get('/books/:id', bookCtrl.getOne);
-    app.post('/books', bookCtrl.create);
-    app.put('/books/:id', bookCtrl.update);
-    app.delete('/books/:id', bookCtrl.remove);
-
-    app.get('/users', userCtrl.list);
-    app.get('/users/:id', userCtrl.getOne);
-    app.post('/users', userCtrl.create);
-    app.put('/users/:id', userCtrl.update);
-    app.delete('/users/:id', userCtrl.remove);
-
-    app.get('/orders', orderCtrl.list);
-    app.get('/orders/:id', orderCtrl.getOne);
-    app.post('/orders', orderCtrl.create);
-    app.post('/orders/:id/pay', orderCtrl.pay);
-
-    app.use(notFoundHandler);
-    app.use(errorHandler);
-
-    const port = Number(process.env.PORT ?? 3000);
-    app.listen(port, () => {
-      console.log(`Book Store API running on http://localhost:${port}`);
-    });
-  } catch (err) {
-    console.error('Bootstrap error:', err);
-    throw err;
-  }
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 bootstrap().catch((err) => {

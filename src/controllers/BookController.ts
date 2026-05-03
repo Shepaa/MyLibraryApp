@@ -12,13 +12,34 @@ export class BookController {
 
   public list = (req: Request, res: Response, next: NextFunction): void => {
     try {
-      const sort = req.query.sort as string | undefined;
-      const search = req.query.q as string | undefined;
-      let books = this.bookService.getAll();
-      if (search) books = this.bookService.search(search);
-      if (sort === 'price_asc') books = this.bookService.sortedByPrice('asc');
-      if (sort === 'price_desc') books = this.bookService.sortedByPrice('desc');
+      const user = (req as any).user;
+      const books = this.bookService.getAll(user.id);
       res.json(books.map((b) => b.toJSON()));
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  public searchExternal = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const query = req.query.q as string;
+      if (!query) throw new ValidationError('Query parameter "q" is required');
+
+      const response = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=10`);
+      const data = await response.json() as any;
+
+      const items = (data.items || []).map((item: any) => {
+        const info = item.volumeInfo;
+        return {
+          externalId: item.id,
+          title: info.title,
+          authors: info.authors ? info.authors.join(', ') : 'Unknown Author',
+          description: info.description || '',
+          thumbnail: info.imageLinks?.thumbnail || '',
+        };
+      });
+
+      res.json(items);
     } catch (err) {
       next(err);
     }
@@ -26,7 +47,8 @@ export class BookController {
 
   public getOne = (req: Request, res: Response, next: NextFunction): void => {
     try {
-      const book = this.bookService.getById(req.params.id);
+      const user = (req as any).user;
+      const book = this.bookService.getById(req.params.id, user.id);
       if (!book) throw new NotFoundError('Book not found');
       res.json(book.toJSON());
     } catch (err) {
@@ -36,19 +58,30 @@ export class BookController {
 
   public create = (req: Request, res: Response, next: NextFunction): void => {
     try {
-      const { title, author, price, stock } = req.body as {
-        title?: string;
-        author?: string;
-        price?: number;
-        stock?: number;
-      };
-      if (!title || !author || typeof price !== 'number' || typeof stock !== 'number') {
-        throw new ValidationError(
-          'title, author, price (number), stock (number) are required',
-        );
+      const user = (req as any).user;
+      const { title, externalId, authors, description, thumbnail, status } = req.body as any;
+      
+      if (!title) throw new ValidationError('Title is required');
+
+      // Проверяем, не сохранена ли уже эта книга этим пользователем
+      if (externalId) {
+        const existing = this.bookService.getByExternalId(externalId, user.id);
+        if (existing) {
+          res.json(existing.toJSON());
+          return;
+        }
       }
-      const book = new Book({ title, author, price, stock });
-      this.bookService.create(book);
+
+      const book = new Book({
+        title,
+        externalId,
+        authors,
+        description,
+        thumbnail,
+        status: status || 'want_to_read',
+      });
+
+      this.bookService.create(book, user.id);
       res.status(201).json(book.toJSON());
     } catch (err) {
       next(err);
@@ -57,8 +90,9 @@ export class BookController {
 
   public update = (req: Request, res: Response, next: NextFunction): void => {
     try {
+      const user = (req as any).user;
       const patch = req.body as BookUpdate;
-      const updated = this.bookService.update(req.params.id, patch);
+      const updated = this.bookService.update(req.params.id, user.id, patch);
       res.json(updated.toJSON());
     } catch (err) {
       next(err);
@@ -67,7 +101,8 @@ export class BookController {
 
   public remove = (req: Request, res: Response, next: NextFunction): void => {
     try {
-      const ok = this.bookService.delete(req.params.id);
+      const user = (req as any).user;
+      const ok = this.bookService.delete(req.params.id, user.id);
       if (!ok) throw new NotFoundError('Book not found');
       res.status(204).send();
     } catch (err) {

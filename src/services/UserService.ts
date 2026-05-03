@@ -1,85 +1,84 @@
+import Database from 'better-sqlite3';
 import { User, UserData } from '../models/User';
-import { IRepository } from '../interfaces/IRepository';
-import { FileStorageService } from './FileStorageService';
-import { Dictionary } from '../types/dictionary';
-import { ConflictError, NotFoundError, ValidationError } from '../utils/AppError';
+import { getDb } from '../db/Database';
+import { ConflictError, NotFoundError } from '../utils/AppError';
 
-export type UserUpdate = Partial<Omit<UserData, 'id' | 'createdAt'>>;
+export type UserUpdate = Partial<Omit<UserData, 'id' | 'createdAt' | 'passwordHash'>>;
 
-export class UserService implements IRepository<User, UserUpdate> {
-  private users: Dictionary<User> = {};
-  private readonly storage: FileStorageService<UserData>;
-  private loaded: boolean = false;
+interface UserRow {
+  id: string;
+  created_at: string;
+  name: string;
+  email: string;
+  password_hash: string;
+  avatar: string | null;
+}
 
-  constructor(storage?: FileStorageService<UserData>) {
-    this.storage = storage ?? new FileStorageService<UserData>('users');
+function rowToUser(row: UserRow): User {
+  return new User({
+    id: row.id,
+    createdAt: row.created_at,
+    name: row.name,
+    email: row.email,
+    passwordHash: row.password_hash,
+    avatar: row.avatar,
+  });
+}
+
+export class UserService {
+  private readonly db: Database.Database;
+
+  constructor(db: Database.Database = getDb()) {
+    this.db = db;
   }
 
-  public async init(): Promise<void> {
-    if (this.loaded) return;
-    const raw = await this.storage.load();
-    this.users = {};
-    raw.forEach((data) => {
-      const user = User.fromJSON(data);
-      this.users[user.id] = user;
-    });
-    this.loaded = true;
-  }
-
-  public getAll(): User[] {
-    return Object.values(this.users);
+  public getByEmail(email: string): User | undefined {
+    const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined;
+    return row ? rowToUser(row) : undefined;
   }
 
   public getById(id: string): User | undefined {
-    return this.users[id];
-  }
-
-  public findByEmail(email: string): User | undefined {
-    const normalized = email.toLowerCase();
-    return this.getAll().find((u) => u.email.toLowerCase() === normalized);
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
+    return row ? rowToUser(row) : undefined;
   }
 
   public create(user: User): User {
-    if (this.users[user.id]) {
-      throw new ConflictError(`User with id ${user.id} already exists`);
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO users (id, created_at, name, email, password_hash, avatar) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          user.id,
+          user.createdAt.toISOString(),
+          user.name,
+          user.email,
+          user.passwordHash,
+          user.avatar,
+        );
+      return user;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('UNIQUE')) {
+        throw new ConflictError(`User with email ${user.email} already exists`);
+      }
+      throw err;
     }
-    if (this.findByEmail(user.email)) {
-      throw new ConflictError(`User with email ${user.email} already exists`);
-    }
-    this.users[user.id] = user;
-    void this.persist();
-    return user;
   }
 
   public update(id: string, patch: UserUpdate): User {
-    const user = this.users[id];
-    if (!user) throw new NotFoundError(`User ${id} not found`);
-    if (patch.name !== undefined) user.name = patch.name;
-    if (patch.email !== undefined) {
-      const conflict = this.findByEmail(patch.email);
-      if (conflict && conflict.id !== id) {
-        throw new ConflictError(`Email ${patch.email} is already taken`);
-      }
-      user.email = patch.email;
-    }
-    if (patch.password !== undefined) {
-      if (patch.password.length < 4) {
-        throw new ValidationError('Password too short');
-      }
-    }
-    void this.persist();
-    return user;
-  }
+    const existing = this.getById(id);
+    if (!existing) throw new NotFoundError('User not found');
 
-  public delete(id: string): boolean {
-    if (!this.users[id]) return false;
-    delete this.users[id];
-    void this.persist();
-    return true;
-  }
+    const next = {
+      name: patch.name ?? existing.name,
+      email: patch.email ?? existing.email,
+      avatar: patch.avatar !== undefined ? patch.avatar : existing.avatar,
+    };
 
-  public async persist(): Promise<void> {
-    const data = this.getAll().map((u) => u.toJSON() as unknown as UserData);
-    await this.storage.save(data);
+    this.db
+      .prepare('UPDATE users SET name = ?, email = ?, avatar = ? WHERE id = ?')
+      .run(next.name, next.email, next.avatar, id);
+
+    return new User({ ...existing, ...next, passwordHash: existing.passwordHash });
   }
 }

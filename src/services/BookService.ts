@@ -1,89 +1,108 @@
-import { Book, BookData } from '../models/Book';
-import { IRepository } from '../interfaces/IRepository';
-import { FileStorageService } from './FileStorageService';
-import { Dictionary } from '../types/dictionary';
+import Database from 'better-sqlite3';
+import { Book, BookData, BookStatus } from '../models/Book';
 import { ConflictError, NotFoundError } from '../utils/AppError';
+import { getDb } from '../db/Database';
 
-export type BookUpdate = Partial<Omit<BookData, 'id' | 'createdAt'>>;
+export type BookUpdate = Partial<Pick<BookData, 'status'>>;
 
-export class BookService implements IRepository<Book, BookUpdate> {
-  private books: Dictionary<Book> = {};
-  private readonly storage: FileStorageService<BookData>;
-  private loaded: boolean = false;
+interface BookRow {
+  id: string;
+  external_id: string | null;
+  created_at: string;
+  title: string;
+  authors: string | null;
+  description: string | null;
+  thumbnail: string | null;
+  status: string;
+}
 
-  constructor(storage?: FileStorageService<BookData>) {
-    this.storage = storage ?? new FileStorageService<BookData>('books');
+function rowToBook(row: BookRow): Book {
+  return new Book({
+    id: row.id,
+    externalId: row.external_id ?? undefined,
+    createdAt: row.created_at,
+    title: row.title,
+    authors: row.authors ?? undefined,
+    description: row.description ?? undefined,
+    thumbnail: row.thumbnail ?? undefined,
+    status: row.status as BookStatus,
+  });
+}
+
+export class BookService {
+  private readonly db: Database.Database;
+
+  constructor(db: Database.Database = getDb()) {
+    this.db = db;
   }
 
-  public async init(): Promise<void> {
-    if (this.loaded) return;
-    const raw = await this.storage.load();
-    this.books = {};
-    raw.forEach((data) => {
-      const book = Book.fromJSON(data);
-      this.books[book.id] = book;
-    });
-    this.loaded = true;
+  public async init(): Promise<void> {}
+
+  public getAll(userId: string): Book[] {
+    const rows = this.db
+      .prepare('SELECT * FROM books WHERE user_id = ? ORDER BY created_at DESC')
+      .all(userId) as BookRow[];
+    return rows.map(rowToBook);
   }
 
-  public getAll(): Book[] {
-    return Object.values(this.books);
+  public getById(id: string, userId: string): Book | undefined {
+    const row = this.db.prepare('SELECT * FROM books WHERE id = ? AND user_id = ?').get(id, userId) as
+      | BookRow
+      | undefined;
+    return row ? rowToBook(row) : undefined;
   }
 
-  public getById(id: string): Book | undefined {
-    return this.books[id];
+  public getByExternalId(externalId: string, userId: string): Book | undefined {
+    const row = this.db.prepare('SELECT * FROM books WHERE external_id = ? AND user_id = ?').get(externalId, userId) as
+      | BookRow
+      | undefined;
+    return row ? rowToBook(row) : undefined;
   }
 
-  public search(term: string): Book[] {
-    const t = term.toLowerCase();
-    return this.getAll().filter(
-      (b) => b.title.toLowerCase().includes(t) || b.author.toLowerCase().includes(t),
-    );
-  }
-
-  public sortedByPrice(direction: 'asc' | 'desc' = 'asc'): Book[] {
-    return this.getAll().sort((a, b) =>
-      direction === 'asc' ? a.price - b.price : b.price - a.price,
-    );
-  }
-
-  public titles(): string[] {
-    return this.getAll().map((b) => b.title);
-  }
-
-  public create(book: Book): Book {
-    if (this.books[book.id]) {
-      throw new ConflictError(`Book with id ${book.id} already exists`);
+  public create(book: Book, userId: string): Book {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO books (id, user_id, external_id, title, authors, description, thumbnail, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          book.id,
+          userId,
+          book.externalId || null,
+          book.title,
+          book.authors || null,
+          book.description || null,
+          book.thumbnail || null,
+          book.status,
+          book.createdAt.toISOString(),
+        );
+      return book;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'DB error';
+      if (/UNIQUE/i.test(msg)) {
+        throw new ConflictError(`Book with external_id ${book.externalId} already exists for this user`);
+      }
+      throw err;
     }
-    this.books[book.id] = book;
-    void this.persist();
-    return book;
   }
 
-  public update(id: string, patch: BookUpdate): Book {
-    const book = this.books[id];
-    if (!book) throw new NotFoundError(`Book ${id} not found`);
-    if (patch.title !== undefined) book.title = patch.title;
-    if (patch.author !== undefined) book.author = patch.author;
-    if (patch.price !== undefined) book.price = patch.price;
-    if (patch.stock !== undefined) {
-      const diff = patch.stock - book.stock;
-      if (diff > 0) book.increaseStock(diff);
-      else if (diff < 0) book.decreaseStock(-diff);
+  public update(id: string, userId: string, patch: BookUpdate): Book {
+    const existing = this.getById(id, userId);
+    if (!existing) throw new NotFoundError(`Book ${id} not found`);
+
+    if (patch.status) {
+      this.db
+        .prepare(`UPDATE books SET status = ? WHERE id = ? AND user_id = ?`)
+        .run(patch.status, id, userId);
+      existing.status = patch.status;
     }
-    void this.persist();
-    return book;
+
+    return existing;
   }
 
-  public delete(id: string): boolean {
-    if (!this.books[id]) return false;
-    delete this.books[id];
-    void this.persist();
-    return true;
-  }
-
-  public async persist(): Promise<void> {
-    const data = this.getAll().map((b) => b.toJSON() as unknown as BookData);
-    await this.storage.save(data);
+  public delete(id: string, userId: string): boolean {
+    const info = this.db.prepare('DELETE FROM books WHERE id = ? AND user_id = ?').run(id, userId);
+    return info.changes > 0;
   }
 }

@@ -1,10 +1,14 @@
+export type BookStatus = 'want_to_read' | 'reading' | 'read' | 'favorite';
+
 export interface Book {
   id: string;
+  externalId?: string;
   createdAt: string;
   title: string;
-  author: string;
-  price: number;
-  stock: number;
+  authors?: string;
+  description?: string;
+  thumbnail?: string;
+  status: BookStatus;
 }
 
 export interface User {
@@ -12,33 +16,21 @@ export interface User {
   createdAt: string;
   name: string;
   email: string;
+  avatar: string | null;
 }
 
-export interface OrderItem {
-  bookId: string;
+export interface AuthResponse {
+  user: User;
+  token: string;
+  expiresAt: string;
+}
+
+export interface ExternalBook {
+  externalId: string;
   title: string;
-  price: number;
-  quantity: number;
-}
-
-export type OrderStatus = 'pending' | 'paid' | 'cancelled';
-
-export interface Order {
-  id: string;
-  createdAt: string;
-  userId: string;
-  items: OrderItem[];
-  status: OrderStatus;
-  paymentMethod: string | null;
-  total: number;
-}
-
-export interface PaymentResult {
-  success: boolean;
-  method: string;
-  amount: number;
-  message: string;
-  reference: string;
+  authors: string;
+  description: string;
+  thumbnail: string;
 }
 
 export interface ApiError {
@@ -46,4 +38,5 @@ export interface ApiError {
   status: number;
 }
 
-export type TabKey = 'dashboard' | 'books' | 'users' | 'orders';
+export type TabKey = 'library' | 'search' | 'profile';
+export type LibraryTab = BookStatus | 'all';

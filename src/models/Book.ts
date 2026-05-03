@@ -1,55 +1,46 @@
 import { BaseEntity } from './BaseEntity';
 
+export type BookStatus = 'want_to_read' | 'reading' | 'read' | 'favorite';
+
 export interface BookData {
   id?: string;
+  externalId?: string;
   createdAt?: string | Date;
   title: string;
-  author: string;
-  price: number;
-  stock: number;
+  authors?: string; // Строка (может быть JSON-массивом)
+  description?: string;
+  thumbnail?: string;
+  status?: BookStatus;
 }
 
 export class Book extends BaseEntity {
+  public externalId?: string;
   public title: string;
-  public author: string;
-  public price: number;
-  private _stock: number;
+  public authors?: string;
+  public description?: string;
+  public thumbnail?: string;
+  public status: BookStatus;
 
   constructor(data: BookData) {
     super(data.id, data.createdAt ? new Date(data.createdAt) : undefined);
+    this.externalId = data.externalId;
     this.title = data.title;
-    this.author = data.author;
-    this.price = data.price;
-    this._stock = data.stock;
-  }
-
-  public get stock(): number {
-    return this._stock;
-  }
-
-  public increaseStock(amount: number): void {
-    if (amount <= 0) throw new Error('Amount must be positive');
-    this._stock += amount;
-  }
-
-  public decreaseStock(amount: number): void {
-    if (amount <= 0) throw new Error('Amount must be positive');
-    if (this._stock < amount) throw new Error(`Not enough stock for "${this.title}"`);
-    this._stock -= amount;
-  }
-
-  public isAvailable(): boolean {
-    return this._stock > 0;
+    this.authors = data.authors;
+    this.description = data.description;
+    this.thumbnail = data.thumbnail;
+    this.status = data.status || 'want_to_read';
   }
 
   public toJSON(): Record<string, unknown> {
     return {
       id: this.id,
+      externalId: this.externalId,
       createdAt: this.createdAt.toISOString(),
       title: this.title,
-      author: this.author,
-      price: this.price,
-      stock: this._stock,
+      authors: this.authors,
+      description: this.description,
+      thumbnail: this.thumbnail,
+      status: this.status,
     };
   }
 

@@ -1,59 +1,77 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
-import type { Book, Order, TabKey, User } from './types';
+import type { Book, TabKey, LibraryTab } from './types';
 import { ToastProvider, useToast } from './toast/ToastContext';
-import { Dashboard } from './components/Dashboard';
-import { BooksPage } from './components/BooksPage';
-import { UsersPage } from './components/UsersPage';
-import { OrdersPage } from './components/OrdersPage';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { AuthPage } from './auth/AuthPage';
+import { LibraryPage } from './components/LibraryPage';
+import { SearchPage } from './components/SearchPage';
 
 export default function App() {
   return (
     <ToastProvider>
-      <Shell />
+      <AuthProvider>
+        <Shell />
+      </AuthProvider>
     </ToastProvider>
   );
 }
 
 function Shell() {
   const toast = useToast();
-  const [tab, setTab] = useState<TabKey>('dashboard');
+  const auth = useAuth();
+  const [tab, setTab] = useState<TabKey>('library');
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>('all');
   const [books, setBooks] = useState<Book[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    if (!auth.user) return;
     setLoading(true);
     setBootError(null);
     try {
-      const [b, u, o] = await Promise.all([
-        api.listBooks(),
-        api.listUsers(),
-        api.listOrders(),
-      ]);
-      setBooks(b);
-      setUsers(u);
-      setOrders(o);
+      const data = await api.listBooks();
+      setBooks(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to load data';
+      const msg = err instanceof Error ? err.message : 'Failed to load library';
       setBootError(msg);
       toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, auth.user]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (auth.user) {
+      void refresh();
+    }
+  }, [refresh, auth.user]);
 
-  const tabs: Array<{ key: TabKey; label: string; icon: string }> = [
-    { key: 'dashboard', label: 'Dashboard', icon: '◧' },
-    { key: 'books', label: 'Books', icon: '📚' },
-    { key: 'users', label: 'Users', icon: '👤' },
-    { key: 'orders', label: 'Orders', icon: '🧾' },
+  if (auth.loading) {
+    return (
+      <div className="loading-screen">
+        <div className="spinner"></div>
+        <p>Initializing...</p>
+      </div>
+    );
+  }
+
+  if (!auth.user) {
+    return <AuthPage />;
+  }
+
+  const mainTabs: Array<{ key: TabKey; label: string; icon: string }> = [
+    { key: 'library', label: 'My Library', icon: '📚' },
+    { key: 'search', label: 'Search Books', icon: '🔍' },
+  ];
+
+  const libraryTabs: Array<{ key: LibraryTab; label: string }> = [
+    { key: 'all', label: 'All' },
+    { key: 'want_to_read', label: 'Want to Read' },
+    { key: 'reading', label: 'Reading' },
+    { key: 'read', label: 'Readed' },
+    { key: 'favorite', label: 'Favorite' },
   ];
 
   return (
@@ -62,25 +80,54 @@ function Shell() {
         <div className="brand">
           <span className="brand-mark">📖</span>
           <div>
-            <strong>BookStore</strong>
-            <p className="muted">Management</p>
+            <strong>MyBooks</strong>
+            <p className="muted">Personal Shelf</p>
           </div>
         </div>
-        <nav>
-          {tabs.map((t) => (
-            <button
-              key={t.key}
-              className={`nav-item ${tab === t.key ? 'nav-active' : ''}`}
-              onClick={() => setTab(t.key)}
-            >
-              <span className="nav-icon">{t.icon}</span>
-              {t.label}
-            </button>
-          ))}
-        </nav>
+        
+        <div className="sidebar-section">
+          <p className="sidebar-label">Main</p>
+          <nav>
+            {mainTabs.map((t) => (
+              <button
+                key={t.key}
+                className={`nav-item ${tab === t.key ? 'nav-active' : ''}`}
+                onClick={() => setTab(t.key)}
+              >
+                <span className="nav-icon">{t.icon}</span>
+                {t.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        {tab === 'library' && (
+          <div className="sidebar-section">
+            <p className="sidebar-label">Status Filters</p>
+            <nav>
+              {libraryTabs.map((t) => (
+                <button
+                  key={t.key}
+                  className={`nav-item nav-item-sm ${libraryTab === t.key ? 'nav-active' : ''}`}
+                  onClick={() => setLibraryTab(t.key)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+        )}
+
         <div className="sidebar-footer">
-          <button className="btn-ghost" onClick={refresh} disabled={loading}>
-            {loading ? 'Refreshing…' : '↻ Refresh data'}
+          <div className="user-mini-profile">
+            <div className="avatar-sm">{auth.user.name[0]}</div>
+            <div className="user-details">
+              <strong>{auth.user.name}</strong>
+              <button className="btn-link btn-xs" onClick={auth.logout}>Sign Out</button>
+            </div>
+          </div>
+          <button className="btn-ghost btn-block" onClick={refresh} disabled={loading}>
+            {loading ? 'Syncing...' : '↻ Sync Library'}
           </button>
         </div>
       </aside>
@@ -95,19 +142,14 @@ function Shell() {
           </div>
         )}
 
-        {tab === 'dashboard' && (
-          <Dashboard books={books} users={users} orders={orders} />
-        )}
-        {tab === 'books' && <BooksPage books={books} onChanged={refresh} />}
-        {tab === 'users' && <UsersPage users={users} onChanged={refresh} />}
-        {tab === 'orders' && (
-          <OrdersPage
-            orders={orders}
-            users={users}
-            books={books}
-            onChanged={refresh}
+        {tab === 'library' && (
+          <LibraryPage 
+            books={books} 
+            onChanged={refresh} 
+            activeTab={libraryTab} 
           />
         )}
+        {tab === 'search' && <SearchPage onBookSaved={refresh} />}
       </main>
     </div>
   );
